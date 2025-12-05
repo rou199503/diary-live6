@@ -1,0 +1,991 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>✨將👛獻給閃耀之人✨</title>
+    <!-- 引入 Google Font: Maomi One (貓咪體) -->
+    <link href="https://fonts.googleapis.com/css2?family=Maomi+One&display=swap" rel="stylesheet">
+    <!-- 載入 Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- 載入 Phosphor Icons -->
+    <script src="https://unpkg.com/@phosphor-icons/web@2.1.1"></script>
+    <!-- 載入 Vue 3 CDN -->
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+
+    <!-- 載入 Firebase CDN -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { 
+            getAuth, signInAnonymously, onAuthStateChanged 
+        } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { 
+            getFirestore, collection, query, orderBy, onSnapshot, 
+            doc, addDoc, updateDoc, deleteDoc, setDoc, getDoc 
+        } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        
+        setLogLevel('silent'); 
+
+        // =========================================================================
+        // FIREBASE 設定
+        // =========================================================================
+        const firebaseConfig = {
+          apiKey: "AIzaSyAof0igA0mpx50HTxgslTbiWwsxiqL1HJA",
+          authDomain: "myfandiary.firebaseapp.com",
+          projectId: "myfandiary",
+          storageBucket: "myfandiary.firebasestorage.app",
+          messagingSenderId: "685583697336",
+          appId: "1:685583697336:web:f18b08fe5fdf3ee741fb4d",
+          measurementId: "G-FMJR1V8ST1"
+        };
+        // =========================================================================
+
+        const app = initializeApp(firebaseConfig);
+        const db = getFirestore(app);
+        const auth = getAuth(app);
+        
+        const { createApp, ref, computed, watch, nextTick } = Vue;
+
+        const scheduleApp = {
+            setup() {
+                const isAuthReady = ref(false);
+                const userId = ref(null);
+                const storageId = ref(null); // [NEW] 用於同步的資料 ID
+                const scheduleItems = ref([]);
+                const currentView = ref('upcoming'); 
+                const isModalOpen = ref(false);
+                const isDetailModalOpen = ref(false); 
+                const isSettingsModalOpen = ref(false);
+                const isYearModalOpen = ref(false); 
+                
+                const editingItem = ref(null);
+                const detailItem = ref(null); 
+                const selectedYear = ref(null); 
+                
+                const isLoading = ref(true);
+                const currentYear = ref(new Date().getFullYear());
+                
+                const snackbar = ref({ show: false, message: '', type: '' });
+                const selectedFile = ref(null);
+                const isProcessingImage = ref(false);
+                const isUploading = ref(false); 
+                
+                let unsubscribeSnapshot = null; // 用於切換 ID 時取消監聽
+
+                const appTitle = ref('✨將👛獻給閃耀之人✨');
+                const appSubtitle = ref('錢錢沒有不見，只是變成美好生活');
+
+                const newSchedule = ref({
+                    name: '',
+                    artist: '',
+                    artistRegion: '韓國',
+                    date: '',
+                    time: '19:00',
+                    location: '',
+                    ticketPrice: 0,
+                    fanColor: '#FFB7B2', 
+                    photoUrl: '', 
+                    emotionMessage: '',
+                    seatInfo: '', 
+                    ticketStatus: '未取票', 
+                    purchasePlatform: '拓元售票', 
+                    purchaseMethod: '搶票 (先搶先贏)', 
+                    realNameSystem: '非實名制',
+                    notes: '' 
+                });
+
+                const editingSettings = ref({
+                    title: '',
+                    subtitle: '',
+                    syncIdInput: '' // [NEW] 用於輸入同步 ID
+                });
+
+                const initializeAuth = async () => {
+                    try {
+                        await signInAnonymously(auth);
+                    } catch (error) {
+                        console.error("Firebase Auth 認證失敗:", error);
+                        alert("登入失敗，請檢查網路連線或 Firebase 設定。");
+                    }
+                };
+                
+                // [UPDATED] 使用 storageId 讀取設定
+                const fetchUserSettings = async (uid) => {
+                    try {
+                        const docRef = doc(db, 'users', uid, 'settings', 'config');
+                        const docSnap = await getDoc(docRef);
+                        if (docSnap.exists()) {
+                            const data = docSnap.data();
+                            if (data.appTitle) appTitle.value = data.appTitle;
+                            if (data.appSubtitle) appSubtitle.value = data.appSubtitle;
+                        }
+                    } catch (e) {
+                        console.error("讀取設定失敗", e);
+                    }
+                };
+
+                // [UPDATED] 使用 storageId 儲存設定
+                const saveSettings = async () => {
+                    if (!storageId.value) return;
+                    try {
+                        const docRef = doc(db, 'users', storageId.value, 'settings', 'config');
+                        await setDoc(docRef, {
+                            appTitle: editingSettings.value.title,
+                            appSubtitle: editingSettings.value.subtitle
+                        }, { merge: true });
+                        
+                        appTitle.value = editingSettings.value.title;
+                        appSubtitle.value = editingSettings.value.subtitle;
+                        
+                        closeSettingsModal();
+                        showSnackbar("設定更新成功！", "success");
+                    } catch (e) {
+                        console.error("儲存設定失敗", e);
+                        showSnackbar("儲存失敗", "error");
+                    }
+                };
+
+                // [NEW] 連結/載入舊資料 ID
+                const linkStorageId = () => {
+                    const inputId = editingSettings.value.syncIdInput.trim();
+                    if (!inputId) {
+                        showSnackbar("請輸入日記 ID", "error");
+                        return;
+                    }
+                    if (inputId === storageId.value) {
+                        showSnackbar("這就是目前的 ID 哦", "info");
+                        return;
+                    }
+                    if (window.confirm("確定要切換到這個 ID 嗎？目前的畫面將會重新整理。")) {
+                        localStorage.setItem('myfandiary_custom_id', inputId);
+                        location.reload(); // 簡單起見，直接重整頁面套用
+                    }
+                };
+
+                // [NEW] 複製目前 ID
+                const copyStorageId = () => {
+                    if (!storageId.value) return;
+                    navigator.clipboard.writeText(storageId.value).then(() => {
+                        showSnackbar("ID 已複製！請在另一台裝置輸入", "success");
+                    }).catch(() => {
+                        showSnackbar("複製失敗，請手動選取複製", "error");
+                    });
+                };
+
+                onAuthStateChanged(auth, (user) => {
+                    if (user) {
+                        userId.value = user.uid;
+                        
+                        // [NEW] 檢查是否有儲存的自訂 ID，否則使用 user.uid
+                        const savedId = localStorage.getItem('myfandiary_custom_id');
+                        storageId.value = savedId || user.uid;
+                        
+                        isAuthReady.value = true;
+                        fetchUserSettings(storageId.value);
+                    }
+                    isLoading.value = false;
+                });
+
+                // [UPDATED] 使用 storageId 作為路徑
+                const getCollectionRef = () => {
+                    if (!storageId.value) return null;
+                    return collection(db, 'users', storageId.value, 'fan_schedules');
+                };
+
+                const setupSnapshotListener = () => {
+                    if (!isAuthReady.value || !storageId.value) return;
+                    
+                    // 清除舊的監聽器
+                    if (unsubscribeSnapshot) {
+                        unsubscribeSnapshot();
+                    }
+
+                    const schedulesRef = getCollectionRef();
+                    if (!schedulesRef) return;
+                    
+                    const q = query(schedulesRef, orderBy('date', 'desc'));
+
+                    unsubscribeSnapshot = onSnapshot(q, (snapshot) => {
+                        const items = [];
+                        snapshot.forEach((doc) => {
+                            items.push({ id: doc.id, ...doc.data() });
+                        });
+                        scheduleItems.value = items;
+                    }, (error) => {
+                        console.error("Firestore 監聽失敗:", error);
+                    });
+                };
+
+                watch(isAuthReady, (ready) => {
+                    if (ready) {
+                        setupSnapshotListener();
+                    }
+                });
+                
+                initializeAuth();
+
+                // --- Base64 圖片處理邏輯 ---
+                const handleFileChange = (event) => {
+                    const file = event.target.files[0];
+                    if (!file) {
+                        selectedFile.value = null;
+                        return;
+                    }
+
+                    isProcessingImage.value = true;
+                    showSnackbar("正在處理圖片...", "info");
+
+                    const reader = new FileReader();
+                    reader.onload = (e) => {
+                        const img = new Image();
+                        img.onload = () => {
+                            const canvas = document.createElement('canvas');
+                            const ctx = canvas.getContext('2d');
+                            
+                            const MAX_WIDTH = 600;
+                            const MAX_HEIGHT = 600;
+                            let width = img.width;
+                            let height = img.height;
+
+                            if (width > height) {
+                                if (width > MAX_WIDTH) {
+                                    height *= MAX_WIDTH / width;
+                                    width = MAX_WIDTH;
+                                }
+                            } else {
+                                if (height > MAX_HEIGHT) {
+                                    width *= MAX_HEIGHT / height;
+                                    height = MAX_HEIGHT;
+                                }
+                            }
+
+                            canvas.width = width;
+                            canvas.height = height;
+                            ctx.drawImage(img, 0, 0, width, height);
+
+                            const dataUrl = canvas.toDataURL('image/jpeg', 0.6);
+                            
+                            newSchedule.value.photoUrl = dataUrl;
+                            selectedFile.value = null; 
+                            isProcessingImage.value = false;
+                            showSnackbar("圖片處理完成！", "success");
+                        };
+                        img.src = e.target.result;
+                    };
+                    reader.readAsDataURL(file);
+                };
+
+                const addOrUpdateSchedule = async () => {
+                    if (!isAuthReady.value) {
+                        showSnackbar("應用程式正在初始化中...", 'error');
+                        return;
+                    }
+                    
+                    if (isProcessingImage.value) {
+                        showSnackbar("圖片正在處理中，請稍候...", 'error');
+                        return;
+                    }
+
+                    isUploading.value = true;
+
+                    const data = {
+                        ...newSchedule.value,
+                        ticketPrice: Number(newSchedule.value.ticketPrice) || 0,
+                        timestamp: Date.now()
+                    };
+                    
+                    try {
+                        if (editingItem.value) {
+                            const docRef = doc(getCollectionRef(), editingItem.value.id);
+                            await updateDoc(docRef, data);
+                            showSnackbar("行程編輯成功！", 'success');
+                        } else {
+                            await addDoc(getCollectionRef(), data);
+                            showSnackbar("行程新增成功！", 'success');
+                        }
+                        closeModal();
+                    } catch (error) {
+                        console.error("操作失敗:", error);
+                        if (error.code === 'permission-denied') {
+                            alert("儲存失敗：權限不足。\n請檢查 Firestore Database 規則。");
+                        } else if (error.code === 'invalid-argument') {
+                            alert("儲存失敗：圖片檔案過大，請換一張較小的圖片。");
+                        } else {
+                            showSnackbar("操作失敗，請重試。", 'error');
+                        }
+                    } finally {
+                        isUploading.value = false;
+                    }
+                };
+
+                const deleteSchedule = async (id) => {
+                    if (!window.confirm('確定要刪除此行程嗎？')) return; 
+                    try {
+                        const docRef = doc(getCollectionRef(), id);
+                        await deleteDoc(docRef);
+                        if (isDetailModalOpen.value && detailItem.value?.id === id) {
+                            closeDetailModal();
+                        }
+                        showSnackbar("行程已刪除。", 'success');
+                    } catch (error) {
+                        console.error("刪除失敗:", error);
+                        showSnackbar("刪除失敗。", 'error');
+                    }
+                };
+                
+                const openModal = (item = null) => {
+                    if (item) {
+                        editingItem.value = item;
+                        newSchedule.value = { 
+                            ...item, 
+                            artistRegion: item.artistRegion || '韓國', 
+                            seatInfo: item.seatInfo || '', 
+                            ticketStatus: item.ticketStatus || '未取票', 
+                            purchasePlatform: item.purchasePlatform || '拓元售票', 
+                            purchaseMethod: item.purchaseMethod || '搶票 (先搶先贏)', 
+                            realNameSystem: item.realNameSystem || '非實名制',
+                            notes: item.notes || '' 
+                        };
+                        newSchedule.value.date = new Date(item.date).toISOString().split('T')[0];
+                    } else {
+                        editingItem.value = null;
+                        newSchedule.value = { 
+                            name: '', 
+                            artist: '', 
+                            artistRegion: '韓國', 
+                            date: '', 
+                            time: '19:00', 
+                            location: '', 
+                            ticketPrice: 0, 
+                            fanColor: '#FFB7B2', 
+                            photoUrl: '', 
+                            emotionMessage: '', 
+                            seatInfo: '', 
+                            ticketStatus: '未取票', 
+                            purchasePlatform: '拓元售票', 
+                            purchaseMethod: '搶票 (先搶先贏)', 
+                            realNameSystem: '非實名制', 
+                            notes: '' 
+                        };
+                    }
+                    selectedFile.value = null;
+                    isProcessingImage.value = false;
+                    isModalOpen.value = true;
+                    nextTick(() => { if (document.getElementById('fileInput')) document.getElementById('fileInput').value = ''; });
+                };
+
+                const closeModal = () => {
+                    isModalOpen.value = false;
+                    editingItem.value = null;
+                    selectedFile.value = null;
+                    isUploading.value = false;
+                };
+                
+                // 詳情視窗控制
+                const openDetailModal = (item) => {
+                    detailItem.value = item;
+                    isDetailModalOpen.value = true;
+                };
+
+                const closeDetailModal = () => {
+                    isDetailModalOpen.value = false;
+                    detailItem.value = null;
+                };
+
+                // 年度詳情視窗控制
+                const openYearModal = (year) => {
+                    selectedYear.value = year;
+                    isYearModalOpen.value = true;
+                };
+
+                const closeYearModal = () => {
+                    isYearModalOpen.value = false;
+                    selectedYear.value = null;
+                };
+
+                // 從詳情頁跳轉編輯
+                const editFromDetail = () => {
+                    if(detailItem.value) {
+                        const itemToEdit = detailItem.value;
+                        closeDetailModal();
+                        openModal(itemToEdit);
+                    }
+                };
+
+                const openSettingsModal = () => {
+                    editingSettings.value.title = appTitle.value;
+                    editingSettings.value.subtitle = appSubtitle.value;
+                    isSettingsModalOpen.value = true;
+                };
+
+                const closeSettingsModal = () => {
+                    isSettingsModalOpen.value = false;
+                };
+
+                const showSnackbar = (message, type) => {
+                    snackbar.value.message = message;
+                    snackbar.value.type = type;
+                    snackbar.value.show = true;
+                    setTimeout(() => {
+                        snackbar.value.show = false;
+                    }, 3000);
+                };
+
+                const today = computed(() => new Date().toISOString().split('T')[0]);
+                const upcomingItems = computed(() => scheduleItems.value.filter(item => item.date >= today.value).sort((a, b) => new Date(a.date) - new Date(b.date)));
+                const upcomingCount = computed(() => upcomingItems.value.length);
+                const memoryItems = computed(() => scheduleItems.value.filter(item => item.date < today.value).sort((a, b) => new Date(b.date) - new Date(a.date)));
+                
+                const groupedByYear = computed(() => {
+                    return scheduleItems.value.reduce((acc, item) => {
+                        const year = new Date(item.date).getFullYear();
+                        if (!acc[year]) acc[year] = { items: [], totalSpent: 0, counts: { total: 0, '台灣': 0, '韓國': 0, '日本': 0, '其他': 0 } };
+                        acc[year].items.push(item);
+                        acc[year].totalSpent += Number(item.ticketPrice) || 0;
+                        acc[year].counts.total += 1;
+                        const region = item.artistRegion || '其他';
+                        if (acc[year].counts[region] !== undefined) acc[year].counts[region]++; else acc[year].counts['其他']++;
+                        return acc;
+                    }, {});
+                });
+
+                // 取得當前選定年份的資料
+                const selectedYearData = computed(() => {
+                    if (!selectedYear.value) return null;
+                    const data = groupedByYear.value[selectedYear.value];
+                    if (data) {
+                        data.items.sort((a, b) => new Date(b.date) - new Date(a.date));
+                    }
+                    return data;
+                });
+
+                const currentYearTotalSpent = computed(() => { const year = new Date().getFullYear(); return groupedByYear.value[year] ? groupedByYear.value[year].totalSpent : 0; });
+                const yearsList = computed(() => Object.keys(groupedByYear.value).sort((a, b) => b - a));
+                
+                // 修復導航功能
+                const navigateToMap = (location) => { 
+                    const encodedLocation = encodeURIComponent(location);
+                    window.open(`https://www.google.com/maps/search/?api=1&query=${encodedLocation}`, '_blank'); 
+                };
+
+                const formatDate = (dateString) => { if (!dateString) return ''; const date = new Date(dateString); return date.toLocaleDateString('zh-TW', { year: 'numeric', month: 'short', day: 'numeric', weekday: 'short' }); };
+                const getFanColorText = (hex) => 'text-white';
+                const getTicketStatusClass = (status) => status.includes('未取票') ? 'text-red-500 font-semibold' : (status.includes('已取票') || status.includes('電子票') ? 'text-green-600 font-semibold' : 'text-gray-500');
+                const getPurchaseMethodIcon = (method) => 'ph-fill ph-ticket text-lg mr-1 text-[#FFB7B2]';
+                const getRealNameIcon = (system) => 'ph-fill ph-credit-card text-lg mr-1 text-[#FFB7B2]';
+                
+                return {
+                    isLoading, userId, storageId, // [NEW]
+                    currentView, scheduleItems, upcomingItems, memoryItems,
+                    isModalOpen, isSettingsModalOpen, isDetailModalOpen, isYearModalOpen, 
+                    isUploading, 
+                    newSchedule, editingItem, detailItem, selectedYear, selectedYearData, 
+                    currentYear, yearsList, groupedByYear,
+                    selectedFile, upcomingCount, currentYearTotalSpent, appTitle, appSubtitle, editingSettings,
+                    isProcessingImage, 
+                    openModal, closeModal, openSettingsModal, closeSettingsModal, saveSettings,
+                    openDetailModal, closeDetailModal, editFromDetail, 
+                    openYearModal, closeYearModal, 
+                    addOrUpdateSchedule, deleteSchedule, navigateToMap,
+                    linkStorageId, copyStorageId, // [NEW]
+                    formatDate, getFanColorText, showSnackbar, snackbar, handleFileChange, 
+                    getTicketStatusClass, getPurchaseMethodIcon, getRealNameIcon,
+                };
+            }
+        };
+
+        createApp(scheduleApp).mount('#app');
+    </script>
+
+    <style>
+        :root {
+            --color-primary: #89CFF0; 
+            --color-secondary: #FFB7B2; 
+            --color-bg: #FFF9E5; 
+            --color-text: #5D4037; 
+        }
+
+        body {
+            font-family: 'Maomi One', cursive, sans-serif !important;
+            background-color: var(--color-bg);
+            color: var(--color-text);
+        }
+
+        .app-container {
+            max-width: 480px; 
+            min-height: 100vh;
+            margin: 0 auto;
+            box-shadow: 0 4px 20px rgba(93, 64, 55, 0.1);
+            background-color: var(--color-bg); 
+            padding-bottom: 80px; 
+        }
+        
+        .header-bg {
+            background: linear-gradient(180deg, var(--color-primary), #A0D8EF);
+        }
+
+        .nav-button {
+            transition: all 0.2s;
+            border-radius: 9999px;
+            padding: 8px 16px;
+            border: 2px solid transparent;
+        }
+
+        .nav-button.active {
+            background-color: white;
+            box-shadow: 0 4px 0 rgba(0,0,0,0.1);
+            color: var(--color-primary);
+            font-weight: 600;
+            border-color: var(--color-primary);
+        }
+
+        input[type="text"], input[type="number"], input[type="date"], input[type="time"], select, textarea {
+            border-radius: 16px;
+            border: 2px solid #E0E0E0;
+            padding: 8px 12px;
+            font-size: 16px;    
+            font-family: 'Maomi One', cursive, sans-serif !important;
+            transition: all 0.2s;
+            background-color: white;
+            color: var(--color-text);
+        }
+        
+        select {
+            appearance: none;
+            -webkit-appearance: none;
+            -moz-appearance: none;
+            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%2389CFF0'%3E%3Cpath d='M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z'/%3E%3C/svg%3E");
+            background-repeat: no-repeat;
+            background-position: right 12px center;
+            background-size: 24px;
+            text-align: left !important; 
+            text-align-last: left; 
+            padding-left: 8px !important; 
+        }
+        
+        input:focus, select:focus, textarea:focus {
+            border-color: var(--color-primary);
+            box-shadow: 0 0 0 4px rgba(137, 207, 240, 0.2);
+            outline: none;
+        }
+        
+        .bottom-nav {
+            position: fixed;
+            bottom: 20px;
+            left: 0;
+            right: 0;
+            max-width: 440px;
+            margin: 0 auto;
+            z-index: 50;
+        }
+
+        .add-button {
+            background-color: var(--color-primary);
+            color: white;
+            transition: transform 0.1s ease;
+            box-shadow: 0 6px 0 #6FB3D2;
+            border-radius: 20px;
+        }
+        .add-button:active {
+            transform: translateY(4px);
+            box-shadow: 0 2px 0 #6FB3D2;
+        }
+
+        .modal-bg {
+            background-color: rgba(93, 64, 55, 0.4); 
+            backdrop-filter: blur(2px);
+        }
+        
+        .card-shadow {
+            box-shadow: 0 4px 0 #E0E0E0;
+            border: 2px solid #F0F0F0;
+        }
+    </style>
+</head>
+<body>
+
+<div id="app" class="app-container">
+    
+    <!-- 頂部標題 -->
+    <header class="header-bg p-6 pb-24 rounded-b-[40px] shadow-sm relative text-center group">
+        <!-- 編輯標題按鈕 -->
+        <button @click="openSettingsModal" class="absolute top-4 right-4 text-white/50 hover:text-white transition-colors">
+            <i class="ph-bold ph-pencil-simple text-xl"></i>
+        </button>
+
+        <h1 class="text-3xl font-extrabold text-white mb-1 drop-shadow-md tracking-wide mt-4">
+            {{ appTitle }}
+        </h1>
+        <p class="text-white/90 text-sm font-medium">{{ appSubtitle }}</p>
+    </header>
+
+    <!-- 統計卡片 -->
+    <div class="px-6 -mt-16 mb-8 z-10 relative">
+        <div class="bg-white p-5 rounded-3xl shadow-lg flex justify-around text-center border-b-8 border-[#89CFF0]">
+            <div class="w-1/2 pr-4 border-r-2 border-dashed border-gray-200">
+                <p class="text-sm font-bold text-gray-400 mb-1 flex items-center justify-center">
+                    <i class="ph-fill ph-calendar-heart text-xl mr-1 text-[#FFB7B2]"></i>
+                    倒數行程
+                </p>
+                <p class="text-4xl font-extrabold text-[#5D4037]">
+                    {{ upcomingCount }} <span class="text-sm font-medium text-gray-400">場</span>
+                </p>
+            </div>
+            <div class="w-1/2 pl-4">
+                <p class="text-sm font-bold text-gray-400 mb-1 flex items-center justify-center">
+                    <i class="ph-fill ph-wallet text-xl mr-1 text-[#FFF59D] drop-shadow-sm"></i>
+                    年度應援
+                </p>
+                <p class="text-2xl font-extrabold text-[#89CFF0] pt-2 truncate">
+                    ${{ currentYearTotalSpent.toLocaleString() }}
+                </p>
+            </div>
+        </div>
+    </div>
+
+    <!-- 內容區域 -->
+    <main class="px-5 text-center pb-20">
+        <!-- 導航分頁 -->
+        <div class="bg-white/60 p-1.5 rounded-full shadow-inner flex justify-between mb-6 text-sm border-2 border-white">
+            <button v-for="view in ['upcoming', 'memories', 'review']" :key="view" :class="['nav-button flex-1', currentView === view ? 'active' : 'text-gray-400 font-bold']" @click="currentView = view">
+                {{ view === 'upcoming' ? '即將到來' : view === 'memories' ? '美好回憶' : '年度回顧' }}
+            </button>
+        </div>
+        
+        <!-- 載入中 -->
+        <div v-if="isLoading" class="text-center p-10 text-gray-400">
+            <i class="ph-bold ph-spinner text-4xl animate-spin mb-2"></i>
+            <p>正在翻開日記...</p>
+        </div>
+
+        <!-- 即將到來列表 -->
+        <section v-else-if="currentView === 'upcoming'" class="text-left space-y-5">
+            <div v-if="upcomingItems.length === 0" class="text-center p-12 text-gray-400 bg-white rounded-3xl border-2 border-dashed border-gray-200">
+                <i class="ph-duotone ph-cat text-6xl mb-3 text-[#89CFF0]"></i>
+                <p class="font-bold">不享受一場療癒心靈的演唱會嗎~</p>
+            </div>
+
+            <!-- 增加 cursor-pointer 和 click 事件 -->
+            <div v-for="item in upcomingItems" :key="item.id" 
+                class="bg-white p-5 rounded-3xl card-shadow relative overflow-hidden group cursor-pointer hover:shadow-md transition-all"
+                @click="openDetailModal(item)">
+                
+                <div class="absolute top-0 left-0 w-full h-1.5" :style="{ backgroundColor: item.fanColor }"></div>
+                <div class="flex items-start justify-between mb-3">
+                    <div>
+                        <h2 class="text-xl font-extrabold text-[#5D4037] leading-tight">{{ item.name }}</h2>
+                        <span class="inline-block mt-1 px-2 py-0.5 text-xs font-bold rounded-lg text-white" :style="{ backgroundColor: item.fanColor }">{{ item.artist }}</span>
+                        <span class="inline-block mt-1 ml-1 px-2 py-0.5 text-xs font-bold rounded-lg bg-gray-100 text-gray-500 border border-gray-200">{{ item.artistRegion || '其他' }}</span>
+                    </div>
+                    <!-- 編輯按鈕 stop propagation -->
+                    <div class="flex space-x-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                        <button @click.stop="openModal(item)" class="p-1.5 bg-gray-100 rounded-full hover:bg-blue-100 text-blue-400"><i class="ph-bold ph-pencil-simple"></i></button>
+                        <button @click.stop="deleteSchedule(item.id)" class="p-1.5 bg-gray-100 rounded-full hover:bg-red-100 text-red-400"><i class="ph-bold ph-trash"></i></button>
+                    </div>
+                </div>
+                <div class="space-y-2 text-sm text-[#5D4037]">
+                    <p class="flex items-center font-bold text-base">
+                        <i class="ph-fill ph-clock mr-2 text-[#89CFF0] text-lg"></i> 
+                        {{ formatDate(item.date) }} 
+                        <span class="mx-1 text-gray-300">|</span>
+                        <span class="font-bold text-gray-800">{{ item.time }}</span>
+                    </p>
+                    <p class="flex items-center">
+                        <i class="ph-fill ph-map-pin mr-2 text-[#FFB7B2] text-lg"></i> 
+                        {{ item.location }} 
+                        <!-- 導航按鈕 stop propagation -->
+                        <button @click.stop="navigateToMap(item.location)" class="ml-2 px-2 py-0.5 bg-blue-50 text-blue-500 rounded-md text-xs font-bold hover:bg-blue-100 flex items-center">導航 <i class="ph-bold ph-arrow-up-right ml-1"></i></button>
+                    </p>
+                    <div class="mt-3 pt-3 border-t-2 border-dashed border-gray-100 flex flex-wrap gap-y-2 text-sm font-medium">
+                        <div class="w-1/2 flex items-center"><i :class="getPurchaseMethodIcon(item.purchaseMethod)" class="mr-1"></i> {{ item.purchaseMethod }}</div>
+                        <div class="w-1/2 flex items-center"><i :class="getRealNameIcon(item.realNameSystem)" class="mr-1"></i> {{ item.realNameSystem }}</div>
+                        <div class="w-full flex items-center" v-if="item.seatInfo"><i class="ph-fill ph-armchair mr-1 text-[#FFB7B2] text-lg"></i> 座位 <span class="ml-1 text-gray-800 font-bold">{{ item.seatInfo }}</span></div>
+                        <div class="w-1/2 flex items-center"><span :class="getTicketStatusClass(item.ticketStatus)" class="px-2 py-0.5 rounded bg-gray-50 border border-gray-100 text-xs">{{ item.ticketStatus }}</span></div>
+                        <div class="w-1/2 flex items-center justify-end"><span class="font-bold text-lg text-[#89CFF0] mr-1">NT$ {{ item.ticketPrice.toLocaleString() }}</span></div>
+                    </div>
+                    <!-- 列表頁不顯示備註 -->
+                </div>
+                <div v-if="item.photoUrl" class="mt-4 rounded-2xl overflow-hidden border-2 border-white shadow-md rotate-1 hover:rotate-0 transition-transform duration-300">
+                    <img :src="item.photoUrl" class="w-full h-32 object-cover" loading="lazy">
+                </div>
+            </div>
+        </section>
+
+        <!-- 美好回憶列表 -->
+        <section v-else-if="currentView === 'memories'" class="text-left space-y-5">
+            <div v-if="memoryItems.length === 0" class="text-center p-12 text-gray-400"><i class="ph-duotone ph-image text-6xl mb-3 text-[#FFB7B2]"></i><p>還沒有回憶，期待那天的到來！</p></div>
+            <div v-for="item in memoryItems" :key="item.id" 
+                class="bg-white p-5 rounded-3xl card-shadow relative overflow-hidden group opacity-90 hover:opacity-100 transition-opacity cursor-pointer"
+                @click="openDetailModal(item)">
+                
+                <div class="absolute top-0 left-0 w-full h-1.5" :style="{ backgroundColor: item.fanColor }"></div>
+                <div class="flex items-start justify-between mb-3">
+                    <div>
+                        <h2 class="text-xl font-extrabold text-[#5D4037] leading-tight">{{ item.name }}</h2>
+                        <span class="inline-block mt-1 px-2 py-0.5 text-xs font-bold rounded-lg text-white" :style="{ backgroundColor: item.fanColor }">{{ item.artist }}</span>
+                        <span class="inline-block mt-1 ml-1 px-2 py-0.5 text-xs font-bold rounded-lg bg-gray-200 text-gray-500">已結束</span>
+                    </div>
+                    <div class="flex space-x-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                        <button @click.stop="openModal(item)" class="p-1.5 bg-gray-100 rounded-full hover:bg-blue-100 text-blue-400"><i class="ph-bold ph-pencil-simple"></i></button>
+                        <button @click.stop="deleteSchedule(item.id)" class="p-1.5 bg-gray-100 rounded-full hover:bg-red-100 text-red-400"><i class="ph-bold ph-trash"></i></button>
+                    </div>
+                </div>
+                <div class="space-y-2 text-sm text-[#5D4037]">
+                    <p class="flex items-center font-bold text-base">
+                        <i class="ph-fill ph-clock mr-2 text-[#89CFF0] text-lg"></i> 
+                        {{ formatDate(item.date) }} 
+                        <span class="mx-1 text-gray-300">|</span>
+                        <span class="font-bold text-gray-800">{{ item.time }}</span>
+                    </p>
+                    <p class="flex items-center">
+                        <i class="ph-fill ph-map-pin mr-2 text-[#FFB7B2] text-lg"></i> 
+                        {{ item.location }} 
+                        <button @click.stop="navigateToMap(item.location)" class="ml-2 px-2 py-0.5 bg-blue-50 text-blue-500 rounded-md text-xs font-bold hover:bg-blue-100 flex items-center">導航 <i class="ph-bold ph-arrow-up-right ml-1"></i></button>
+                    </p>
+                    <div class="mt-3 pt-3 border-t-2 border-dashed border-gray-100 flex flex-wrap gap-y-2 text-sm font-medium">
+                        <div class="w-1/2 flex items-center"><i :class="getPurchaseMethodIcon(item.purchaseMethod)" class="mr-1"></i> {{ item.purchaseMethod }}</div>
+                        <div class="w-1/2 flex items-center"><i :class="getRealNameIcon(item.realNameSystem)" class="mr-1"></i> {{ item.realNameSystem }}</div>
+                        <div class="w-full flex items-center" v-if="item.seatInfo"><i class="ph-fill ph-armchair mr-1 text-[#FFB7B2] text-lg"></i> 座位 <span class="ml-1 text-gray-800 font-bold">{{ item.seatInfo }}</span></div>
+                        <div class="w-1/2 flex items-center"><span :class="getTicketStatusClass(item.ticketStatus)" class="px-2 py-0.5 rounded bg-gray-50 border border-gray-100 text-xs">{{ item.ticketStatus }}</span></div>
+                        <div class="w-1/2 flex items-center justify-end"><span class="font-bold text-lg text-[#89CFF0] mr-1">NT$ {{ item.ticketPrice.toLocaleString() }}</span></div>
+                    </div>
+                </div>
+                <div v-if="item.photoUrl" class="mt-4 rounded-2xl overflow-hidden border-2 border-white shadow-md rotate-1 hover:rotate-0 transition-transform duration-300">
+                    <img :src="item.photoUrl" class="w-full h-32 object-cover" loading="lazy">
+                </div>
+            </div>
+        </section>
+        
+        <!-- 年度回顧 -->
+        <section v-else-if="currentView === 'review'" class="text-left space-y-6">
+            <div v-if="yearsList.length === 0" class="text-center p-10 text-gray-400">尚無資料</div>
+            
+            <!-- 年度卡片改為可點擊 -->
+            <div v-for="year in yearsList" :key="year" 
+                class="bg-white p-6 rounded-[30px] shadow-sm border-2 border-[#89CFF0]/30 relative cursor-pointer hover:scale-[1.02] transition-transform active:scale-95"
+                @click="openYearModal(year)">
+                
+                <div class="absolute top-6 right-6 text-gray-300"><i class="ph-bold ph-caret-right text-xl"></i></div>
+
+                <h3 class="text-2xl font-extrabold text-[#89CFF0] mb-4 text-center">{{ year }} 年度回顧</h3>
+                <div class="grid grid-cols-2 gap-3 mb-4">
+                    <div class="bg-[#FFF9E5] p-3 rounded-2xl text-center"><p class="text-xs text-gray-500 font-bold mb-1">年度總場數</p><p class="text-2xl font-extrabold text-[#5D4037]">{{ groupedByYear[year].counts.total }} <span class="text-sm">場</span></p></div>
+                    <div class="bg-[#FFF9E5] p-3 rounded-2xl text-center"><p class="text-xs text-gray-500 font-bold mb-1">總花費</p><p class="text-2xl font-extrabold text-[#89CFF0] truncate">${{ (groupedByYear[year].totalSpent / 1000).toFixed(1) }}k</p></div>
+                </div>
+                <div class="flex justify-between bg-gray-50 p-3 rounded-2xl mb-4 text-xs font-bold text-gray-600">
+                    <div class="flex flex-col items-center"><span class="mb-1">🇹🇼 台灣</span><span class="text-[#5D4037] text-lg">{{ groupedByYear[year].counts['台灣'] }}</span></div><div class="w-px bg-gray-200"></div>
+                    <div class="flex flex-col items-center"><span class="mb-1">🇰🇷 韓國</span><span class="text-[#5D4037] text-lg">{{ groupedByYear[year].counts['韓國'] }}</span></div><div class="w-px bg-gray-200"></div>
+                    <div class="flex flex-col items-center"><span class="mb-1">🇯🇵 日本</span><span class="text-[#5D4037] text-lg">{{ groupedByYear[year].counts['日本'] }}</span></div><div class="w-px bg-gray-200"></div>
+                    <div class="flex flex-col items-center"><span class="mb-1">🌏 其他</span><span class="text-[#5D4037] text-lg">{{ groupedByYear[year].counts['其他'] }}</span></div>
+                </div>
+                
+                <!-- 列表預覽 (僅顯示前 3 筆) -->
+                <ul class="space-y-2">
+                    <li v-for="item in groupedByYear[year].items.slice(0, 3)" :key="item.id" class="flex justify-between text-sm py-2 border-b border-dashed border-gray-200">
+                        <span class="font-bold text-gray-600 truncate w-2/3">{{ item.name }}</span>
+                        <span class="font-bold text-[#FFB7B2]">{{ item.ticketPrice > 0 ? '$'+item.ticketPrice : '免費' }}</span>
+                    </li>
+                    <li v-if="groupedByYear[year].items.length > 3" class="text-center text-xs text-gray-400 font-bold pt-1">
+                        點擊查看更多...
+                    </li>
+                </ul>
+            </div>
+        </section>
+
+    </main>
+    
+    <!-- 底部按鈕 -->
+    <div class="bottom-nav px-4">
+        <button @click="openModal()" class="add-button w-full h-14 text-lg font-bold flex items-center justify-center space-x-2 tracking-wide">
+            <i class="ph-bold ph-plus-circle text-2xl"></i>
+            <span>紀錄美好</span>
+        </button>
+    </div>
+
+    <!-- 設定 Modal -->
+    <div v-if="isSettingsModalOpen" class="fixed inset-0 z-50 flex items-center justify-center modal-bg" @click.self="closeSettingsModal">
+        <div class="bg-white w-full max-w-sm mx-4 p-6 rounded-[32px] shadow-2xl relative">
+            <button @click="closeSettingsModal" class="absolute top-4 right-4 bg-gray-100 p-2 rounded-full text-gray-400 hover:bg-gray-200"><i class="ph-bold ph-x"></i></button>
+            <h3 class="text-xl font-extrabold text-[#5D4037] mb-6 text-center">📝 修改標題</h3>
+            <div class="space-y-4">
+                <div>
+                    <label class="block text-sm font-bold text-gray-500 mb-1 ml-1">主標題</label>
+                    <input type="text" v-model="editingSettings.title" class="w-full">
+                </div>
+                <div>
+                    <label class="block text-sm font-bold text-gray-500 mb-1 ml-1">副標題</label>
+                    <input type="text" v-model="editingSettings.subtitle" class="w-full">
+                </div>
+                <button @click="saveSettings" class="w-full py-3 bg-[#89CFF0] text-white font-bold rounded-2xl shadow-md hover:bg-[#7bc0e0]">儲存設定</button>
+            </div>
+
+            <!-- [NEW] 雲端同步區塊 -->
+            <div class="mt-8 pt-6 border-t-2 border-dashed border-gray-200">
+                <h3 class="text-xl font-extrabold text-[#5D4037] mb-4 text-center">☁️ 雲端同步 (跨裝置)</h3>
+                
+                <!-- 顯示目前 ID -->
+                <div class="bg-gray-50 p-4 rounded-2xl mb-4 relative group">
+                    <p class="text-xs font-bold text-gray-400 mb-1">您的日記 ID (請複製保存)</p>
+                    <p class="text-sm font-mono text-[#5D4037] break-all pr-8">{{ storageId }}</p>
+                    <button @click="copyStorageId" class="absolute right-3 top-1/2 transform -translate-y-1/2 text-[#89CFF0] hover:text-blue-400 p-2">
+                        <i class="ph-bold ph-copy text-xl"></i>
+                    </button>
+                </div>
+
+                <!-- 輸入舊 ID -->
+                <div class="space-y-2">
+                    <label class="block text-sm font-bold text-gray-500 ml-1">連結其他裝置 (輸入舊 ID)</label>
+                    <div class="flex space-x-2">
+                        <input type="text" v-model="editingSettings.syncIdInput" placeholder="貼上日記 ID..." class="flex-1 text-sm font-mono">
+                        <button @click="linkStorageId" class="px-4 bg-[#FFB7B2] text-white font-bold rounded-2xl shadow-sm hover:bg-[#ffaaa5] whitespace-nowrap">連結</button>
+                    </div>
+                    <p class="text-xs text-gray-400 ml-1">*連結後，將會顯示該 ID 的所有資料。</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 年度詳情 Modal -->
+    <div v-if="isYearModalOpen && selectedYearData" class="fixed inset-0 z-[60] flex items-center justify-center modal-bg" @click.self="closeYearModal">
+        <div class="bg-white w-full max-w-md mx-4 rounded-[32px] shadow-2xl relative flex flex-col overflow-hidden max-h-[85vh]">
+            <!-- Header -->
+            <div class="bg-[#89CFF0] p-6 pb-8 relative">
+                <button @click="closeYearModal" class="absolute top-4 right-4 text-white hover:bg-white/20 p-2 rounded-full transition-colors"><i class="ph-bold ph-x text-xl"></i></button>
+                <h2 class="text-3xl font-extrabold text-white text-center drop-shadow-md">{{ selectedYear }} 精彩回顧</h2>
+                <div class="flex justify-center mt-2 space-x-4 text-white/90 text-sm font-bold">
+                    <span>🎉 {{ selectedYearData.counts.total }} 場活動</span>
+                    <span>💰 ${{ selectedYearData.totalSpent.toLocaleString() }}</span>
+                </div>
+            </div>
+
+            <!-- List Body -->
+            <div class="p-4 overflow-y-auto bg-gray-50 flex-1 -mt-4 rounded-t-[24px]">
+                <div v-for="item in selectedYearData.items" :key="item.id" 
+                    class="bg-white p-3 mb-3 rounded-2xl shadow-sm border border-gray-100 flex items-center gap-3 cursor-pointer hover:bg-blue-50 transition-colors"
+                    @click="openDetailModal(item)"> 
+                    
+                    <!-- Thumbnail -->
+                    <div class="w-16 h-16 rounded-xl bg-gray-200 overflow-hidden flex-shrink-0 border border-gray-100">
+                        <img v-if="item.photoUrl" :src="item.photoUrl" class="w-full h-full object-cover">
+                        <div v-else class="w-full h-full flex items-center justify-center text-gray-300"><i class="ph-duotone ph-image text-2xl"></i></div>
+                    </div>
+
+                    <!-- Info -->
+                    <div class="flex-1 min-w-0">
+                        <div class="flex justify-between items-start">
+                            <span class="text-xs font-bold text-[#89CFF0] bg-blue-50 px-1.5 py-0.5 rounded-md mb-1 inline-block">{{ formatDate(item.date) }}</span>
+                            <span v-if="item.ticketPrice > 0" class="text-xs font-bold text-gray-400">${{ item.ticketPrice.toLocaleString() }}</span>
+                        </div>
+                        <h4 class="font-extrabold text-[#5D4037] truncate">{{ item.name }}</h4>
+                        <div class="flex items-center text-xs text-gray-500 mt-0.5">
+                            <span class="inline-block w-2 h-2 rounded-full mr-1.5" :style="{ backgroundColor: item.fanColor }"></span>
+                            <span class="truncate">{{ item.artist }}</span>
+                        </div>
+                    </div>
+                    
+                    <!-- Arrow -->
+                    <div class="text-gray-300"><i class="ph-bold ph-caret-right"></i></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 詳情 Modal -->
+    <div v-if="isDetailModalOpen" class="fixed inset-0 z-[70] flex items-center justify-center modal-bg" @click.self="closeDetailModal">
+        <div class="bg-white w-full max-w-md mx-4 p-0 rounded-[32px] shadow-2xl relative flex flex-col overflow-hidden max-h-[90vh]">
+            
+            <!-- 頂部大圖 -->
+            <div class="w-full h-48 bg-gray-200 relative">
+                 <img v-if="detailItem.photoUrl" :src="detailItem.photoUrl" class="w-full h-full object-cover">
+                 <div v-else class="w-full h-full flex items-center justify-center bg-[#FFF9E5] text-[#FFB7B2]"><i class="ph-duotone ph-image text-4xl"></i></div>
+                 <button @click="closeDetailModal" class="absolute top-4 right-4 bg-white/80 p-2 rounded-full shadow-md hover:bg-white z-10 backdrop-blur-sm"><i class="ph-bold ph-x text-lg"></i></button>
+            </div>
+
+            <div class="p-6 overflow-y-auto">
+                <!-- 標題與藝人 -->
+                <div class="mb-4">
+                    <span class="inline-block px-2 py-0.5 text-xs font-bold rounded-lg text-white mb-2" :style="{ backgroundColor: detailItem.fanColor }">{{ detailItem.artist }}</span>
+                    <h2 class="text-2xl font-extrabold text-[#5D4037] leading-tight">{{ detailItem.name }}</h2>
+                </div>
+
+                <!-- 主要資訊 -->
+                <div class="space-y-3 text-[#5D4037] mb-6">
+                    <p class="flex items-center text-lg"><i class="ph-fill ph-clock mr-3 text-[#89CFF0]"></i> <span class="font-bold">{{ formatDate(detailItem.date) }} <span class="mx-1 text-gray-300">|</span> {{ detailItem.time }}</span></p>
+                    
+                    <!-- [MODIFIED] 地點顯示 -->
+                    <div class="flex items-center justify-between text-lg">
+                        <div class="flex items-center mr-2">
+                            <i class="ph-fill ph-map-pin mr-3 text-[#FFB7B2]"></i>
+                            <span>{{ detailItem.location }}</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 票務資訊區塊 -->
+                <div class="bg-blue-50/50 p-5 rounded-3xl border-2 border-blue-100 mb-5">
+                     <p class="text-lg font-extrabold text-[#00BFFF] flex items-center mb-3"><i class="ph-fill ph-ticket text-xl mr-2"></i> 票務資訊</p>
+                     <div class="space-y-2 text-sm font-medium text-gray-600">
+                        <div class="flex justify-between"><span>購票方式</span><span class="text-[#5D4037]">{{ detailItem.purchaseMethod }}</span></div>
+                        <div class="flex justify-between"><span>購票平台</span><span class="text-[#5D4037]">{{ detailItem.purchasePlatform }}</span></div>
+                        <div class="flex justify-between"><span>實名制</span><span class="text-[#5D4037]">{{ detailItem.realNameSystem }}</span></div>
+                        <div class="border-t border-blue-100 my-2 pt-2"></div>
+                        <div class="flex justify-between items-center"><span>座位</span><span class="text-[#5D4037] font-bold">{{ detailItem.seatInfo || '未填寫' }}</span></div>
+                        <div class="flex justify-between items-center"><span>狀態</span><span :class="getTicketStatusClass(detailItem.ticketStatus)" class="px-2 py-0.5 rounded bg-white border border-gray-200 text-xs">{{ detailItem.ticketStatus }}</span></div>
+                        <div class="flex justify-between items-center mt-2"><span class="text-gray-400">價格</span><span class="text-xl font-extrabold text-[#89CFF0]">NT$ {{ detailItem.ticketPrice.toLocaleString() }}</span></div>
+                     </div>
+                </div>
+
+                <!-- 美好紀錄 -->
+                <div v-if="detailItem.notes" class="mb-6">
+                    <p class="text-sm font-bold text-gray-400 mb-2">美好紀錄 📝</p>
+                    <div class="bg-[#FFF9E5] p-4 rounded-2xl text-[#5D4037] text-sm leading-relaxed whitespace-pre-wrap border border-[#FFE082]">{{ detailItem.notes }}</div>
+                </div>
+
+                <!-- 操作按鈕 -->
+                <div class="flex space-x-3">
+                    <button @click="editFromDetail" class="flex-1 py-3 bg-gray-100 text-gray-500 rounded-xl font-bold hover:bg-gray-200 flex items-center justify-center"><i class="ph-bold ph-pencil-simple mr-2"></i> 編輯</button>
+                    <button @click="deleteSchedule(detailItem.id)" class="flex-1 py-3 bg-red-50 text-red-400 rounded-xl font-bold hover:bg-red-100 flex items-center justify-center"><i class="ph-bold ph-trash mr-2"></i> 刪除</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 新增/編輯 Modal -->
+    <div v-if="isModalOpen" class="fixed inset-0 z-50 flex items-end justify-center modal-bg" @click.self="closeModal">
+        <div class="bg-white w-full max-w-md p-6 rounded-t-[32px] shadow-2xl transform transition-all duration-300 ease-out text-left max-h-[90vh] overflow-y-auto">
+            <div class="flex justify-between items-center mb-6">
+                <h3 class="text-2xl font-extrabold text-[#5D4037]">{{ editingItem ? '編輯行程 ✏️' : '新增行程 ✨' }}</h3>
+                <button @click="closeModal" class="bg-gray-100 p-2 rounded-full text-gray-400 hover:bg-gray-200"><i class="ph-bold ph-x"></i></button>
+            </div>
+            <form @submit.prevent="addOrUpdateSchedule" class="space-y-5">
+                <!-- 照片 -->
+                <div class="bg-[#FFF9E5] p-4 rounded-2xl border-2 border-dashed border-[#FFE082] text-center relative">
+                    <div class="relative pb-4 border-b border-dashed border-[#FFE082]">
+                        <input type="file" id="fileInput" @change="handleFileChange" accept="image/*" class="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-20">
+                        <div v-if="!selectedFile" class="text-[#FBC02D]"><i class="ph-duotone ph-camera-plus text-4xl mb-1"></i><p class="text-sm font-bold">點擊上傳封面照</p></div>
+                        <div v-else class="relative z-30"><p class="text-sm font-bold text-[#5D4037] truncate">已選: {{ selectedFile.name }}</p><p class="text-xs text-gray-400">(點擊可更換)</p></div>
+                    </div>
+                    <div class="mt-4 relative">
+                        <label class="block text-xs font-bold text-gray-500 mb-1 text-left">或貼上圖片網址 URL</label>
+                        <div class="relative"><i class="ph-bold ph-link absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400 text-lg"></i><input type="text" v-model="newSchedule.photoUrl" placeholder="https://example.com/image.jpg" class="w-full pl-10 !py-2 !text-sm"></div>
+                    </div>
+                </div>
+
+                <div><label class="block text-sm font-bold text-gray-500 mb-1 ml-1">活動名稱</label><input type="text" v-model="newSchedule.name" required placeholder="例如：TWICE 巡迴演唱會" class="w-full"></div>
+                <div class="grid grid-cols-4 gap-3">
+                    <div class="col-span-2"><label class="block text-sm font-bold text-gray-500 mb-1 ml-1">歌手/團體</label><input type="text" v-model="newSchedule.artist" required placeholder="歌手名稱" class="w-full"></div>
+                    <div class="col-span-1"><label class="block text-sm font-bold text-gray-500 mb-1 ml-1">地區</label><select v-model="newSchedule.artistRegion" class="w-full text-sm p-2"><option>台灣</option><option>韓國</option><option>日本</option><option>其他</option></select></div>
+                    <div class="col-span-1"><label class="block text-sm font-bold text-gray-500 mb-1 ml-1">應援色</label><input type="color" v-model="newSchedule.fanColor" class="w-full h-[46px] p-1 rounded-2xl cursor-pointer"></div>
+                </div>
+                <div class="grid grid-cols-2 gap-3"> <div><label class="block text-sm font-bold text-gray-500 mb-1 ml-1">日期</label><input type="date" v-model="newSchedule.date" required class="w-full"></div><div><label class="block text-sm font-bold text-gray-500 mb-1 ml-1">時間</label><input type="time" v-model="newSchedule.time" class="w-full"></div></div>
+                <div><label class="block text-sm font-bold text-gray-500 mb-1 ml-1">活動地點</label><input type="text" v-model="newSchedule.location" required placeholder="例如：臺北小巨蛋" class="w-full"></div>
+                
+                <div class="bg-blue-50 p-5 rounded-3xl border-2 border-blue-100 text-left"><p class="text-xl font-extrabold text-[#00BFFF] flex items-center mb-4" style="text-shadow: 0 0 10px rgba(0,191,255,0.2);"><i class="ph-fill ph-ticket text-2xl mr-2"></i> 票務資訊</p>
+                    <div class="space-y-4">
+                        <div class="grid grid-cols-2 gap-3">
+                            <div><label class="block text-xs font-bold text-gray-400 mb-1 ml-1">購票方式</label><select v-model="newSchedule.purchaseMethod" required class="w-full"><option>搶票 (先搶先贏)</option><option>抽選 (抽籤)</option><option>現場購票</option><option>贈票/代購</option></select></div>                            <div><label class="block text-xs font-bold text-gray-400 mb-1 ml-1">購票平台</label><select v-model="newSchedule.purchasePlatform" required class="w-full"><option>tixcraft拓元</option><option>KKTIX</option><option>ibon售票</option><option>Ticket Plus遠大售票</option><option>年代售票</option><option>寬宏售票</option><option>其他</option></select></div>                        </div>                        <div class="grid grid-cols-2 gap-3">                            <div><label class="block text-xs font-bold text-gray-400 mb-1 ml-1">座位/序號</label><input type="text" v-model="newSchedule.seatInfo" placeholder="區/排/號" class="w-full"></div>                            <div><label class="block text-xs font-bold text-gray-400 mb-1 ml-1">價格 (NT$)</label><input type="number" v-model.number="newSchedule.ticketPrice" required min="0" placeholder="0" class="w-full"></div>                        </div>                        <div class="grid grid-cols-2 gap-3">                            <div><label class="block text-xs font-bold text-gray-400 mb-1 ml-1">實名制</label><select v-model="newSchedule.realNameSystem" required class="w-full"><option>非實名制</option><option>實名制</option><option>部分實名</option></select></div>                            <div><label class="block text-xs font-bold text-gray-400 mb-1 ml-1">狀態</label><select v-model="newSchedule.ticketStatus" required class="w-full"><option>未取票</option><option>已取票</option><option>電子票</option><option>無票</option></select></div>                        </div>                    </div>                </div>                <!-- 備註欄位 (美好紀錄) -->                <div>                    <label class="block text-sm font-bold text-gray-500 mb-1 ml-1">美好紀錄 (備註)</label>                    <textarea v-model="newSchedule.notes" placeholder="寫下你的美好紀錄..." class="w-full h-24 resize-none p-3 rounded-2xl border-2 border-[#E0E0E0] focus:border-[#89CFF0] focus:outline-none"></textarea>                </div>
+                <!-- 隱藏 emotionMessage -->                <div class="hidden">                    <input type="text" v-model="newSchedule.emotionMessage">                </div>                <button type="submit" :disabled="isUploading" class="w-full py-3.5 bg-[#89CFF0] text-white font-extrabold text-lg rounded-2xl shadow-[0_6px_0_#6FB3D2] active:shadow-[0_2px_0_#6FB3D2] active:translate-y-1 transition-all disabled:opacity-50">{{ editingItem ? '完成編輯' : '新增行程' }}</button>            </form>        </div>    </div>
+    <!-- Snackbar -->    <transition name="fade"><div v-if="snackbar.show" class="fixed bottom-24 left-1/2 transform -translate-x-1/2 px-6 py-3 rounded-full shadow-2xl z-[100] font-bold text-sm flex items-center shadow-blue-200/50" :class="snackbar.type === 'success' ? 'bg-[#89CFF0] text-white' : 'bg-[#FFB7B2] text-white'"><i v-if="snackbar.type === 'success'" class="ph-bold ph-check-circle mr-2 text-lg"></i><i v-else class="ph-bold ph-warning-circle mr-2 text-lg"></i>{{ snackbar.message }}</div></transition>
+</div>
+</body></html>
